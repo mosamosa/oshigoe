@@ -56,20 +56,71 @@ class ReconnectGraceTest(unittest.IsolatedAsyncioTestCase):
         first, last = self.join(), self.join()
         with patch("src.backend.broadcast.RECONNECT_GRACE_SECONDS", 0.02):
             await self.broadcast.leave(first)
-            self.assertIsNone(self.broadcast.idle_stop)
+            self.assertIsNone(self.broadcast.idle_timer)
             await self.broadcast.leave(last)
         self.assertEqual(self.broadcast.snapshot()["phase"], "preparing")
         await asyncio.wait_for(self.broadcast.stopping.wait(), 1)
         self.assertEqual(self.broadcast.snapshot()["phase"], "stopping")
 
+    def start_video(self, phase="playing"):
+        self.broadcast.duration = 60
+        self.broadcast.relay = Mock(position=12.5)
+        self.broadcast.phase = phase
+        self.broadcast.seek_request = asyncio.get_running_loop().create_future()
+
+    async def test_last_viewer_leaving_a_video_pauses_it_after_grace(self):
+        self.start_video()
+        seek_request = self.broadcast.seek_request
+        with patch("src.backend.broadcast.RECONNECT_GRACE_SECONDS", 0.02):
+            await self.broadcast.leave(self.join())
+            self.assertEqual(self.broadcast.phase, "playing")
+            self.assertEqual(await asyncio.wait_for(seek_request, 1), 12.5)
+
+        self.assertEqual(self.broadcast.phase, "pausing")
+        self.assertFalse(self.broadcast.stopping.is_set())
+        self.assertIsNone(self.broadcast.idle_timer)
+
+    async def test_last_viewer_leaving_a_live_stream_stops_it_after_grace(self):
+        self.broadcast.phase = "playing"
+        with patch("src.backend.broadcast.RECONNECT_GRACE_SECONDS", 0.02):
+            await self.broadcast.leave(self.join())
+            await asyncio.wait_for(self.broadcast.stopping.wait(), 1)
+
+        self.assertEqual(self.broadcast.phase, "stopping")
+
+    async def test_idle_video_waits_for_a_seek_to_finish_before_pausing(self):
+        self.start_video("seeking")
+        seek_request = self.broadcast.seek_request
+        with (patch("src.backend.broadcast.RECONNECT_GRACE_SECONDS", 0.01),
+              patch("src.backend.broadcast.IDLE_RECHECK_SECONDS", 0.01)):
+            await self.broadcast.leave(self.join())
+            await asyncio.sleep(0.05)
+            self.assertEqual(self.broadcast.phase, "seeking")
+            self.assertIsNotNone(self.broadcast.idle_timer)
+            self.broadcast.phase = "playing"
+            await asyncio.wait_for(seek_request, 1)
+
+        self.assertEqual(self.broadcast.phase, "pausing")
+        self.assertFalse(self.broadcast.stopping.is_set())
+
+    async def test_idle_paused_video_stays_paused(self):
+        self.start_video("paused")
+        with patch("src.backend.broadcast.RECONNECT_GRACE_SECONDS", 0.01):
+            await self.broadcast.leave(self.join())
+            await asyncio.sleep(0.05)
+
+        self.assertEqual(self.broadcast.phase, "paused")
+        self.assertFalse(self.broadcast.stopping.is_set())
+        self.assertIsNone(self.broadcast.idle_timer)
+
     async def test_rejoin_cancels_grace_and_explicit_stop_ends_immediately(self):
         await self.broadcast.leave(self.join())
-        first_deadline = self.broadcast.idle_stop
+        first_deadline = self.broadcast.idle_timer
         viewer = self.join()
         self.assertTrue(first_deadline.cancelled())
         self.assertFalse(self.broadcast.stopping.is_set())
         await self.broadcast.leave(viewer)
-        next_deadline = self.broadcast.idle_stop
+        next_deadline = self.broadcast.idle_timer
 
         self.broadcast.stop()
         self.assertTrue(next_deadline.cancelled())
@@ -85,7 +136,7 @@ class ReconnectGraceTest(unittest.IsolatedAsyncioTestCase):
         await self.broadcast.detach(first)
         deadline = viewer.detach_timer
         self.assertIsNone(viewer.socket)
-        self.assertIsNone(self.broadcast.idle_stop)
+        self.assertIsNone(self.broadcast.idle_timer)
         self.assertFalse(viewer.task.done())
         self.assertFalse(self.broadcast.resume(replacement, 2, viewer.token))
         self.assertFalse(self.broadcast.resume(replacement, 1, "unknown"))
@@ -96,7 +147,7 @@ class ReconnectGraceTest(unittest.IsolatedAsyncioTestCase):
         await self.broadcast.leave(first, 1, viewer.token)
         self.assertFalse(viewer.task.done())
         await self.broadcast.leave(replacement, 1)
-        self.assertIsNotNone(self.broadcast.idle_stop)
+        self.assertIsNotNone(self.broadcast.idle_timer)
 
     async def test_detached_viewer_expires_and_pending_viewer_is_canceled(self):
         pending = self.join()
@@ -110,7 +161,7 @@ class ReconnectGraceTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(viewer.task, return_exceptions=True)
         self.assertTrue(viewer.task.cancelled())
         self.assertFalse(self.broadcast.resume(object(), 1, viewer.token))
-        self.assertIsNotNone(self.broadcast.idle_stop)
+        self.assertIsNotNone(self.broadcast.idle_timer)
 
 
 class SharedSeekTest(unittest.IsolatedAsyncioTestCase):

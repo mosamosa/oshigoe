@@ -95,7 +95,7 @@ YouTube は自動アクセスと判定したリクエストを拒否する場合
 
 **参照先** [動画情報の取得処理](../src/backend/sources/yt_dlp_input.py)、[Windows で Chrome 起動中に発生する Cookie の読み取りエラー](https://github.com/yt-dlp/yt-dlp/issues/7271)
 
-操作用の WebSocket だけが切断された場合は、WebRTC を維持したまま WebSocket を再接続します。WebRTC も切断され、配信が継続していれば、ブラウザーから WebRTC の接続を再試行します。再接続の猶予は、サーバーが最後の視聴者の切断を検知してから15秒間です。
+操作用の WebSocket だけが切断された場合は、WebRTC を維持したまま WebSocket を再接続します。WebRTC も切断され、配信が継続していれば、ブラウザーから WebRTC の接続を再試行します。再接続の猶予は、サーバーが最後の視聴者の切断を検知してから15秒間です。猶予が過ぎても視聴者が接続していない場合、通常動画は現在位置で一時停止し、ライブ配信は停止します。シーク、再開、入力の復旧の途中であれば、完了して再生が始まってから一時停止します。再生の開始前に猶予が過ぎた場合は、通常動画も停止します。一時停止した動画は、視聴者が再接続して再開できます。
 
 **参照先** [入力の復旧処理](../src/backend/broadcast.py)、[WebSocket の再接続](../src/frontend/signaling.mjs)、[WebRTC の再接続](../src/frontend/playback.mjs)
 

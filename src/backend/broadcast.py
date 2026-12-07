@@ -24,6 +24,7 @@ from .sources.registry import normalize_url, resolve_source
 LOG = logging.getLogger("src.backend.server")
 VOICE_MODEL = "voice-isolator-v1-realtime"
 RECONNECT_GRACE_SECONDS = 15
+IDLE_RECHECK_SECONDS = 1
 VIEWER_DETACH_SECONDS = 30
 INPUT_RETRY_DELAYS = (1, 2, 4)
 INPUT_RETRY_RESET_SECONDS = 10
@@ -185,7 +186,7 @@ class Broadcast:
         self.relay = MediaRelay(settings.video_delay_ms)
         self.viewers = {}
         self.job = None
-        self.idle_stop = None
+        self.idle_timer = None
         self.duration = None
         self.seek_request = None
         self.seek_target = None
@@ -239,7 +240,7 @@ class Broadcast:
         return next((viewer for viewer in self.viewers.values() if viewer.socket is ws), None)
 
     def attach(self, ws, request_id, offer, codec_for):
-        self.cancel_idle_stop()
+        self.cancel_idle_timer()
         viewer = Viewer(ws, request_id)
         viewer.task = asyncio.create_task(self.watch(viewer, offer, codec_for))
         self.viewers[viewer.token] = viewer
@@ -249,7 +250,7 @@ class Broadcast:
         del self.viewers[viewer.token]
         viewer.cancel_detach_timer()
         if not self.viewers and not self.stopping.is_set():
-            self.idle_stop = asyncio.get_running_loop().call_later(RECONNECT_GRACE_SECONDS, self.stop)
+            self.schedule_idle_check(RECONNECT_GRACE_SECONDS)
 
     def resume(self, ws, request_id, token):
         viewer = self.viewers.get(token) if isinstance(token, str) else None
@@ -278,13 +279,28 @@ class Broadcast:
                 and (request_id is None or viewer.request_id == request_id)):
             await self.cancel_tasks((viewer.task,))
 
-    def cancel_idle_stop(self):
-        if self.idle_stop is not None:
-            self.idle_stop.cancel()
-            self.idle_stop = None
+    def schedule_idle_check(self, delay):
+        self.idle_timer = asyncio.get_running_loop().call_later(delay, self.pause_or_stop_when_idle)
+
+    def cancel_idle_timer(self):
+        if self.idle_timer is not None:
+            self.idle_timer.cancel()
+            self.idle_timer = None
+
+    def pause_or_stop_when_idle(self):
+        """With no viewers left, pause a video so it can be resumed, and stop a live stream."""
+        self.idle_timer = None
+        if self.viewers or self.stopping.is_set() or self.phase in {"pausing", "paused"}:
+            return
+        if self.duration and self.phase == "playing":
+            self.pause_playback()
+        elif self.duration and self.phase in {"seeking", "resuming", "reconnecting"}:
+            self.schedule_idle_check(IDLE_RECHECK_SECONDS)
+        else:
+            self.stop()
 
     def stop(self):
-        self.cancel_idle_stop()
+        self.cancel_idle_timer()
         if not self.stopping.is_set():
             self.stopping.set()
             self.phase = "stopping"
