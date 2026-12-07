@@ -1,4 +1,4 @@
-export function createSignaling({onState, onMessage, onConnecting, onDisconnected}) {
+export function createSignaling({clientId, onState, onMessage, onConnecting, onDisconnected}) {
   let socket = null;
   let reconnectTimer = null;
   let reconnectDelay = 1000;
@@ -40,7 +40,7 @@ export function createSignaling({onState, onMessage, onConnecting, onDisconnecte
   function connect() {
     if (socket || document.hidden || reconnectTimer !== null) return;
     onConnecting();
-    const connection = new WebSocket(`ws://${location.host}/signal`);
+    const connection = new WebSocket(`ws://${location.host}/signal?client=${encodeURIComponent(clientId)}`);
     socket = connection;
     connection.addEventListener("message", event => {
       if (socket !== connection) return;

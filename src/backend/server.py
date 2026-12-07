@@ -10,7 +10,7 @@ import ifaddr
 from aiohttp import WSMsgType, web
 
 from .bootstrap_runtime import parse_server_args
-from .broadcast import VOICE_MODEL, BroadcastRoom, SignalState
+from .broadcast import VOICE_MODEL, BroadcastRoom
 from .media.audio_isolation import AudioIsolation
 from .media.media_input import SourceError
 from .media.video_encoding import available_video_encodings
@@ -29,6 +29,8 @@ BROWSER_MODULES = (
     "broadcast-controls.mjs",
     "i18n.mjs",
     "playback.mjs",
+    "player-overlay.mjs",
+    "player-rules.mjs",
     "rtc-offer.mjs",
     "settings-panel.mjs",
     "signaling.mjs",
@@ -54,9 +56,7 @@ async def signal(request):
     ws = web.WebSocketResponse(heartbeat=20, max_msg_size=65_536)
     await ws.prepare(request)
     room = request.app[ROOM]
-    state = SignalState()
-    room.sockets[ws] = state
-    state.changed.set()
+    state = room.connect(ws, request.query.get("client"))
     states = asyncio.create_task(room.send_states(ws, state))
     try:
         async for message in ws:
@@ -81,6 +81,10 @@ async def signal(request):
                     await ws.send_json({"type": "resumed" if resumed else "resume_error", "request_id": request_id})
                 elif kind == "mix":
                     room.set_mix(data, state)
+                elif kind == "set_main_device":
+                    room.set_main_client(state.client_id)
+                elif kind == "player_paused":
+                    room.report_player_pause(data, state)
                 elif broadcast is not None and kind == "leave" and type(request_id) is int:
                     token = data.get("viewer_token")
                     if token is None or (isinstance(token, str) and data.get("broadcast_id") == broadcast.id):
@@ -93,9 +97,9 @@ async def signal(request):
                     broadcast_id = data.get("broadcast_id")
                     if type(broadcast_id) is int and broadcast_id == broadcast.id:
                         if kind == "pause_playback":
-                            broadcast.pause_playback()
+                            broadcast.request_pause()
                         else:
-                            broadcast.resume_playback()
+                            broadcast.request_resume()
                 elif kind == "seek" and type(request_id) is int and request_id > 0:
                     broadcast_id = data.get("broadcast_id")
                     accepted = (broadcast is not None and type(broadcast_id) is int and broadcast_id == broadcast.id
@@ -108,7 +112,7 @@ async def signal(request):
     except ConnectionError:
         pass
     finally:
-        room.sockets.pop(ws)
+        room.disconnect(ws)
         states.cancel()
         if room.broadcast is not None:
             await room.broadcast.detach(ws)

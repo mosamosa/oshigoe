@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import secrets
 from dataclasses import asdict, dataclass, field, replace
 
@@ -24,12 +25,12 @@ from .sources.registry import normalize_url, resolve_source
 LOG = logging.getLogger("src.backend.server")
 VOICE_MODEL = "voice-isolator-v1-realtime"
 RECONNECT_GRACE_SECONDS = 15
-IDLE_RECHECK_SECONDS = 1
 VIEWER_DETACH_SECONDS = 30
 INPUT_RETRY_DELAYS = (1, 2, 4)
 INPUT_RETRY_RESET_SECONDS = 10
 INPUT_RECOVERY_SECONDS = 35
 INPUT_RETRY_ATTEMPT_SECONDS = 9
+CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{16,64}")
 
 
 class ViewerConnectionError(SourceError):
@@ -192,6 +193,8 @@ class Broadcast:
         self.seek_target = None
         self.seek_revision = 0
         self.resume_requested = asyncio.Event()
+        # The latest pause or resume request for a video. It applies once a running transition finishes.
+        self.pause_requested = False
         self.audio_isolator = None
 
     def snapshot(self):
@@ -207,6 +210,7 @@ class Broadcast:
         return {"id": self.id, "url": self.url, "title": self.title, "phase": self.phase,
                 "duration": self.duration, "position": position,
                 "seek_target": self.seek_target, "seek_revision": self.seek_revision,
+                "pause_requested": self.pause_requested,
                 "stream": stream,
                 "audio_mode": audio_mode}
 
@@ -221,17 +225,29 @@ class Broadcast:
         self.room.publish()
         return True
 
-    def pause_playback(self):
-        if self.phase != "playing" or self.seek_request is None:
-            return
-        position = min(self.relay.position, max(0.0, self.duration - 0.1))
-        self.phase = "pausing"
-        self.seek_target = position
-        self.seek_request.set_result(position)
-        self.room.publish()
+    def request_pause(self):
+        self.request_playback(paused=True)
 
-    def resume_playback(self):
-        if self.phase == "paused":
+    def request_resume(self):
+        self.request_playback(paused=False)
+
+    def request_playback(self, *, paused):
+        if not self.duration:
+            return
+        if self.pause_requested != paused:
+            self.pause_requested = paused
+            self.room.publish()
+        self.apply_requested_playback()
+
+    def apply_requested_playback(self):
+        """Pause or resume toward the latest request. Other phases apply it when they finish."""
+        if self.pause_requested and self.phase == "playing" and self.seek_request is not None:
+            position = min(self.relay.position, max(0.0, self.duration - 0.1))
+            self.phase = "pausing"
+            self.seek_target = position
+            self.seek_request.set_result(position)
+            self.room.publish()
+        elif not self.pause_requested and self.phase == "paused":
             self.phase = "resuming"
             self.resume_requested.set()
             self.room.publish()
@@ -290,12 +306,10 @@ class Broadcast:
     def pause_or_stop_when_idle(self):
         """With no viewers left, pause a video so it can be resumed, and stop a live stream."""
         self.idle_timer = None
-        if self.viewers or self.stopping.is_set() or self.phase in {"pausing", "paused"}:
+        if self.viewers or self.stopping.is_set():
             return
-        if self.duration and self.phase == "playing":
-            self.pause_playback()
-        elif self.duration and self.phase in {"seeking", "resuming", "reconnecting"}:
-            self.schedule_idle_check(IDLE_RECHECK_SECONDS)
+        if self.duration and self.phase != "preparing":
+            self.request_pause()
         else:
             self.stop()
 
@@ -462,6 +476,7 @@ class Broadcast:
             if self.phase == "pausing":
                 self.phase = "paused"
                 self.room.publish()
+                self.apply_requested_playback()
                 await self.resume_requested.wait()
                 self.resume_requested.clear()
                 delays = iter(INPUT_RETRY_DELAYS)
@@ -488,6 +503,7 @@ class Broadcast:
             self.seek_request = loop.create_future()
         self.phase = "playing"
         self.room.publish()
+        self.apply_requested_playback()
 
         playback = asyncio.create_task(self.forward_segment(media, timestamp_offset))
         if self.seek_request is None:
@@ -558,6 +574,15 @@ class Broadcast:
 class SignalState:
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     mix_ack: int = 0
+    client_id: str | None = None
+
+
+@dataclass(eq=False)
+class Client:
+    """A browser tab, identified across its signaling reconnections."""
+    id: str
+    sockets: set = field(default_factory=set)
+    drop_timer: asyncio.TimerHandle | None = None
 
 
 class BroadcastRoom:
@@ -568,6 +593,52 @@ class BroadcastRoom:
         self.mix = Mix()
         self.sockets = {}
         self.resources = None
+        # Clients in the order they first connected; the oldest becomes the main device when it leaves.
+        self.clients = {}
+        self.main_client = None
+
+    def connect(self, ws, client_id):
+        if not (isinstance(client_id, str) and CLIENT_ID.fullmatch(client_id)):
+            client_id = secrets.token_urlsafe(24)
+        client = self.clients.get(client_id)
+        if client is None:
+            client = self.clients[client_id] = Client(client_id)
+        elif client.drop_timer is not None:
+            client.drop_timer.cancel()
+            client.drop_timer = None
+        client.sockets.add(ws)
+        state = self.sockets[ws] = SignalState(client_id=client_id)
+        state.changed.set()
+        if self.main_client is None:
+            self.set_main_client(client_id)
+        return state
+
+    def disconnect(self, ws):
+        state = self.sockets.pop(ws)
+        client = self.clients[state.client_id]
+        client.sockets.discard(ws)
+        if not client.sockets:
+            client.drop_timer = asyncio.get_running_loop().call_later(
+                RECONNECT_GRACE_SECONDS, self.drop_client, client)
+
+    def drop_client(self, client):
+        client.drop_timer = None
+        del self.clients[client.id]
+        if self.main_client == client.id:
+            self.set_main_client(next(iter(self.clients), None))
+
+    def set_main_client(self, client_id):
+        if self.main_client != client_id:
+            self.main_client = client_id
+            self.publish()
+
+    def is_main(self, state):
+        return state.client_id is not None and state.client_id == self.main_client
+
+    def report_player_pause(self, data, state):
+        broadcast = self.broadcast
+        if broadcast is not None and data.get("broadcast_id") == broadcast.id and self.is_main(state):
+            broadcast.request_pause()
 
     def publish(self):
         for state in self.sockets.values():
@@ -580,6 +651,7 @@ class BroadcastRoom:
                 state.changed.clear()
                 await ws.send_json({"type": "state", "mix": self.mix.to_message(), "outcome": self.outcome,
                                     "mix_ack": state.mix_ack, "resources": self.resources,
+                                    "main_device": self.is_main(state),
                                     "broadcast": self.broadcast.snapshot() if self.broadcast else None})
         except ConnectionError:
             await ws.close()

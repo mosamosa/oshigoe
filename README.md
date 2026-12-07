@@ -39,7 +39,7 @@ YouTube や Twitch の動画・ライブ配信を再生しながら、声と背�
 
 Twitch のライブ配信には配信中のチャンネルの URL（`https://www.twitch.tv/チャンネル名`）、アーカイブ動画には動画の URL（`https://www.twitch.tv/videos/動画ID`）を指定します。
 
-通常動画では、シークバーで再生位置を変更し、再生を一時停止・再開できます。再生を終了するには **停止** を押下します。
+再生を終了するには **停止** を押下します。
 
 画面上部の言語メニューで、日本語と英語を切り替えられます。選択した言語はそのブラウザーに保存されます。
 
@@ -153,7 +153,7 @@ To run another server from the same folder, use `--port` to specify an available
 1. Paste a link into **Video or live stream URL** and press **Start**. For a Twitch stream that's live, paste the channel URL (`https://www.twitch.tv/CHANNEL_NAME`). For a Twitch archive, paste the video URL (`https://www.twitch.tv/videos/VIDEO_ID`).
 2. Under **Volume**, adjust **Voice** and **Background**. Move either slider all the way left to mute it.
 
-With recorded videos, use the seek bar to jump to another point. You can also pause and resume. To end playback, press **Stop**.
+To end playback, press **Stop**.
 
 Your browser remembers the language you choose from the menu at the top of the page. Choose English or Japanese.
 

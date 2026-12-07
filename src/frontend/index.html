@@ -47,26 +47,47 @@
               </ol>
             </div>
             <button id="play-view" type="button" aria-label="Play" data-i18n-label="play" hidden></button>
-          </div>
-          <div id="seek-timeline" hidden>
-            <div class="timeline-buttons">
-              <button id="shared-playback" type="button" aria-label="Pause for everyone" disabled>
-                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                  <path d="M6 5h4v14H6zm8 0h4v14h-4z"></path>
-                  <path d="M8 5v14l11-7z" hidden></path>
-                </svg>
-              </button>
-              <button type="button" data-seek-offset="-10" aria-label="Go back 10 seconds" data-i18n-label="skipBack" disabled>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7"></path><path d="M4 4v4h4"></path><text x="12" y="15.5" text-anchor="middle" font-size="7" font-family="Inter, sans-serif" fill="currentColor" stroke="none" font-weight="600">10</text></svg>
-              </button>
-              <button type="button" data-seek-offset="10" aria-label="Skip forward 10 seconds" data-i18n-label="skipForward" disabled>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.4-5.7"></path><path d="M20 4v4h-4"></path><text x="12" y="15.5" text-anchor="middle" font-size="7" font-family="Inter, sans-serif" fill="currentColor" stroke="none" font-weight="600">10</text></svg>
-              </button>
+            <div id="player-controls" hidden>
+              <div id="seek-timeline" hidden>
+                <p id="main-device" title="When the main device pauses automatically, playback pauses for everyone."
+                  data-i18n="mainDevice" data-i18n-title="mainDeviceHint" hidden>Main device</p>
+                <button id="set-main-device" type="button" title="When the main device pauses automatically, playback pauses for everyone."
+                  data-i18n="setMainDevice" data-i18n-title="mainDeviceHint" hidden>Set as main device</button>
+                <input id="seek-position" type="range" min="0" max="0" step="any" value="0"
+                  aria-label="Shared playback position" data-i18n-label="sharedPosition" disabled>
+                <output id="seek-time" for="seek-position" aria-live="off"></output>
+                <div class="timeline-buttons">
+                  <button id="shared-playback" type="button" aria-label="Pause for everyone" disabled>
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M6 5h4v14H6zm8 0h4v14h-4z"></path>
+                      <path d="M8 5v14l11-7z" hidden></path>
+                    </svg>
+                  </button>
+                  <button type="button" data-seek-offset="-10" aria-label="Go back 10 seconds" data-i18n-label="skipBack" disabled>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7"></path><path d="M4 4v4h4"></path><text x="12" y="15.5" text-anchor="middle" font-size="7" font-family="Inter, sans-serif" fill="currentColor" stroke="none" font-weight="600">10</text></svg>
+                  </button>
+                  <button type="button" data-seek-offset="10" aria-label="Skip forward 10 seconds" data-i18n-label="skipForward" disabled>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.4-5.7"></path><path d="M20 4v4h-4"></path><text x="12" y="15.5" text-anchor="middle" font-size="7" font-family="Inter, sans-serif" fill="currentColor" stroke="none" font-weight="600">10</text></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="view-buttons">
+                <button id="picture-in-picture" type="button" aria-label="Picture-in-picture" data-i18n-label="pictureInPicture" hidden>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 11V5H3v14h7"></path>
+                    <path d="M13 13h8v6h-8z" fill="currentColor"></path>
+                  </svg>
+                </button>
+                <button id="fullscreen" type="button" aria-label="Full screen" data-i18n-label="fullscreen">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"></path>
+                    <path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5" hidden></path>
+                  </svg>
+                </button>
+              </div>
             </div>
-            <input id="seek-position" type="range" min="0" max="0" step="any" value="0"
-              aria-label="Shared playback position" data-i18n-label="sharedPosition" disabled>
-            <output id="seek-time" for="seek-position" aria-live="off"></output>
           </div>
+          <p id="player-error" class="notice error" role="alert" hidden></p>
           <p id="video-title"></p>
           <div class="meta">
             <div class="status-line">

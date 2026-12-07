@@ -52,6 +52,8 @@ src/frontend/broadcast-controls.mjs
 src/frontend/i18n.mjs
 src/frontend/index.html
 src/frontend/playback.mjs
+src/frontend/player-overlay.mjs
+src/frontend/player-rules.mjs
 src/frontend/rtc-offer.mjs
 src/frontend/settings-panel.mjs
 src/frontend/signaling.mjs
@@ -74,6 +76,7 @@ tests/backend/test_twitch.py
 tests/backend/test_update.py
 tests/backend/test_video_encoding.py
 tests/backend/test_youtube.py
+tests/frontend/test_player_rules.mjs
 tests/frontend/test_rtc_offer.mjs
 tests/frontend/test_stream_status.mjs
 tests/frontend/test_video_sites.mjs

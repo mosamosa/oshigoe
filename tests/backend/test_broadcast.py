@@ -33,6 +33,93 @@ class SharedMixTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(states, return_exceptions=True)
 
 
+class MainDeviceTest(unittest.IsolatedAsyncioTestCase):
+    first_id, second_id, third_id = "a" * 32, "b" * 32, "c" * 32
+
+    def setUp(self):
+        self.room = BroadcastRoom()
+
+    def main_flags(self, *states):
+        return [self.room.is_main(state) for state in states]
+
+    async def test_first_client_is_main_until_it_stays_away_past_the_grace_period(self):
+        first, second, third = object(), object(), object()
+        first_state = self.room.connect(first, self.first_id)
+        second_state = self.room.connect(second, self.second_id)
+        third_state = self.room.connect(third, self.third_id)
+        self.assertEqual(self.main_flags(first_state, second_state, third_state), [True, False, False])
+
+        with patch("src.backend.broadcast.RECONNECT_GRACE_SECONDS", 0.02):
+            self.room.disconnect(first)
+            await asyncio.sleep(0.05)
+
+        self.assertEqual(self.main_flags(second_state, third_state), [True, False])
+        self.assertNotIn(self.first_id, self.room.clients)
+
+    async def test_reconnecting_within_the_grace_period_keeps_main_and_connection_order(self):
+        first, second = object(), object()
+        self.room.connect(first, self.first_id)
+        second_state = self.room.connect(second, self.second_id)
+
+        with patch("src.backend.broadcast.RECONNECT_GRACE_SECONDS", 0.02):
+            self.room.disconnect(first)
+            reconnected = self.room.connect(object(), self.first_id)
+            await asyncio.sleep(0.05)
+
+        self.assertEqual(self.main_flags(reconnected, second_state), [True, False])
+        self.assertEqual(list(self.room.clients), [self.first_id, self.second_id])
+
+    async def test_any_client_can_become_main_and_others_leaving_does_not_change_it(self):
+        first, second = object(), object()
+        first_state = self.room.connect(first, self.first_id)
+        second_state = self.room.connect(second, self.second_id)
+        self.room.set_main_client(second_state.client_id)
+
+        with patch("src.backend.broadcast.RECONNECT_GRACE_SECONDS", 0.01):
+            self.room.disconnect(first)
+            await asyncio.sleep(0.03)
+
+        self.assertEqual(self.main_flags(second_state), [True])
+        self.assertFalse(self.room.is_main(first_state))
+
+    async def test_invalid_client_ids_get_their_own_identity(self):
+        first_state = self.room.connect(object(), "short")
+        second_state = self.room.connect(object(), None)
+
+        self.assertNotEqual(first_state.client_id, second_state.client_id)
+        self.assertEqual(self.main_flags(first_state, second_state), [True, False])
+
+    async def test_only_the_main_device_pauses_the_broadcast(self):
+        main_state = self.room.connect(object(), self.first_id)
+        other_state = self.room.connect(object(), self.second_id)
+        self.room.broadcast = Mock(id=3)
+
+        self.room.report_player_pause({"broadcast_id": 3}, other_state)
+        self.room.report_player_pause({"broadcast_id": 2}, main_state)
+        self.room.broadcast.request_pause.assert_not_called()
+
+        self.room.report_player_pause({"broadcast_id": 3}, main_state)
+        self.room.broadcast.request_pause.assert_called_once_with()
+
+    async def test_state_tells_each_client_whether_it_is_the_main_device(self):
+        messages = asyncio.Queue()
+        main = Mock(send_json=AsyncMock(side_effect=messages.put))
+        other = Mock(send_json=AsyncMock(side_effect=messages.put))
+        main_state = self.room.connect(main, self.first_id)
+        other_state = self.room.connect(other, self.second_id)
+
+        tasks = [asyncio.create_task(self.room.send_states(main, main_state)),
+                 asyncio.create_task(self.room.send_states(other, other_state))]
+        try:
+            states = [await asyncio.wait_for(messages.get(), 1) for _ in tasks]
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        self.assertEqual(sorted(state["main_device"] for state in states), [False, True])
+
+
 class ReconnectGraceTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.broadcast = Broadcast(BroadcastRoom(), "https://youtu.be/aqz-KE-bpKQ", PlaybackSettings())
@@ -91,14 +178,16 @@ class ReconnectGraceTest(unittest.IsolatedAsyncioTestCase):
     async def test_idle_video_waits_for_a_seek_to_finish_before_pausing(self):
         self.start_video("seeking")
         seek_request = self.broadcast.seek_request
-        with (patch("src.backend.broadcast.RECONNECT_GRACE_SECONDS", 0.01),
-              patch("src.backend.broadcast.IDLE_RECHECK_SECONDS", 0.01)):
+        with patch("src.backend.broadcast.RECONNECT_GRACE_SECONDS", 0.01):
             await self.broadcast.leave(self.join())
             await asyncio.sleep(0.05)
-            self.assertEqual(self.broadcast.phase, "seeking")
-            self.assertIsNotNone(self.broadcast.idle_timer)
-            self.broadcast.phase = "playing"
-            await asyncio.wait_for(seek_request, 1)
+        self.assertEqual(self.broadcast.phase, "seeking")
+        self.assertTrue(self.broadcast.snapshot()["pause_requested"])
+
+        # Playback reaching the playing phase applies the pending request.
+        self.broadcast.phase = "playing"
+        self.broadcast.apply_requested_playback()
+        self.assertEqual(seek_request.result(), 12.5)
 
         self.assertEqual(self.broadcast.phase, "pausing")
         self.assertFalse(self.broadcast.stopping.is_set())
@@ -221,7 +310,7 @@ class InputRecoveryTest(unittest.IsolatedAsyncioTestCase):
 
         async def forward(_media, _offset):
             self.broadcast.relay.position = 17
-            self.broadcast.pause_playback()
+            self.broadcast.request_pause()
             await asyncio.Future()
 
         self.broadcast.forward_segment = forward
@@ -238,6 +327,51 @@ class InputRecoveryTest(unittest.IsolatedAsyncioTestCase):
 
         media.assert_not_called()
         self.assertEqual(self.broadcast.room.outcome["kind"], "stopped")
+
+    async def test_rapid_pause_and_resume_requests_apply_the_last_one_with_a_single_restart(self):
+        first = self.media(self.source())
+        second = self.media(self.source(), position=17)
+        phases = []
+        resumed = asyncio.Event()
+        publish = self.broadcast.room.publish
+
+        def observe_state():
+            publish()
+            phase = self.broadcast.snapshot()["phase"]
+            if not phases or phases[-1] != phase:
+                phases.append(phase)
+
+        async def forward(_media, _offset):
+            if self.broadcast.relay.position == 17:
+                resumed.set()
+            else:
+                self.broadcast.relay.position = 17
+                for request in (self.broadcast.request_pause, self.broadcast.request_resume) * 2:
+                    request()
+            await asyncio.Future()
+
+        self.broadcast.forward_segment = forward
+        with (patch.object(self.broadcast.room, "publish", side_effect=observe_state),
+              patch.object(self.broadcast, "open_input", new_callable=AsyncMock, return_value=(first, [])),
+              patch("src.backend.broadcast.ProcessedMedia", return_value=second) as media):
+            job = asyncio.create_task(self.broadcast.run(None, (self.encoding,), bool))
+            self.addAsyncCleanup(self.broadcast.cancel_tasks, (job,))
+            await asyncio.wait_for(resumed.wait(), 1)
+            state, observed = self.broadcast.snapshot(), list(phases)
+            self.broadcast.stop()
+            await asyncio.wait_for(job, 1)
+
+        self.assertEqual(observed[-4:], ["pausing", "paused", "resuming", "playing"])
+        self.assertFalse(state["pause_requested"])
+        media.assert_called_once()
+        self.assertEqual(media.call_args.kwargs["start_at"], 17)
+
+    async def test_requests_on_a_live_stream_are_ignored(self):
+        self.broadcast.phase = "playing"
+        self.broadcast.request_pause()
+
+        self.assertEqual(self.broadcast.phase, "playing")
+        self.assertFalse(self.broadcast.snapshot()["pause_requested"])
 
     async def test_stop_waits_for_cleanup_already_started_by_pause(self):
         room = self.broadcast.room
@@ -257,7 +391,7 @@ class InputRecoveryTest(unittest.IsolatedAsyncioTestCase):
             release.wait()
 
         async def forward(_media, _offset):
-            self.broadcast.pause_playback()
+            self.broadcast.request_pause()
             await asyncio.Future()
 
         media.worker = Mock(join=join_worker)

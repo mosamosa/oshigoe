@@ -1,4 +1,5 @@
 import { t } from "/i18n.mjs";
+import { pauseShown } from "/player-rules.mjs";
 
 function showFill(range) {
   const span = Number(range.max) - Number(range.min);
@@ -62,8 +63,10 @@ export function createVolumeControls(signal) {
   return {update, setEnabled, renderLanguage};
 }
 
-export function createTimelineControls(signal, shared) {
+export function createTimelineControls(signal, shared, {requestSharedPause, onResume}) {
   const seekTimeline = document.querySelector("#seek-timeline");
+  const mainDevice = document.querySelector("#main-device");
+  const setMainDevice = document.querySelector("#set-main-device");
   const sharedPlayback = document.querySelector("#shared-playback");
   const [pauseIcon, resumeIcon] = sharedPlayback.querySelectorAll("path");
   const seekSkipButtons = seekTimeline.querySelectorAll("[data-seek-offset]");
@@ -92,14 +95,18 @@ export function createTimelineControls(signal, shared) {
     const duration = broadcast?.duration;
     seekTimeline.hidden = !Number.isFinite(duration) || duration <= 0;
     seekPosition.disabled = seekTimeline.hidden || !signal.isReady() || broadcast.phase !== "playing" || pendingSeek !== null;
-    const paused = broadcast?.phase === "paused";
-    sharedPlayback.disabled = seekTimeline.hidden || !signal.isReady() || (seekPosition.disabled && !paused);
+    // Pause and resume stay available while the server changes state; the server applies the latest request.
+    const paused = pauseShown(broadcast, shared.pauseRequest);
+    sharedPlayback.disabled = seekTimeline.hidden || !signal.isReady() || broadcast.phase === "stopping";
     const label = t(paused ? "resumeSharedPlayback" : "pauseSharedPlayback");
     sharedPlayback.setAttribute("aria-label", label);
     sharedPlayback.title = label;
     pauseIcon.toggleAttribute("hidden", paused);
     resumeIcon.toggleAttribute("hidden", !paused);
     for (const button of seekSkipButtons) button.disabled = seekPosition.disabled;
+    mainDevice.hidden = seekTimeline.hidden || !shared.mainDevice;
+    setMainDevice.hidden = seekTimeline.hidden || shared.mainDevice;
+    setMainDevice.disabled = !signal.isReady();
     if (seekPosition.disabled) seekPointer = null;
     if (seekTimeline.hidden) {
       seekPosition.max = "0";
@@ -118,10 +125,10 @@ export function createTimelineControls(signal, shared) {
 
   sharedPlayback.addEventListener("click", () => {
     if (sharedPlayback.disabled) return;
-    const {broadcast} = shared;
-    const type = broadcast.phase === "paused" ? "resume_playback" : "pause_playback";
-    signal.send({type, broadcast_id: broadcast.id});
+    const resume = pauseShown(shared.broadcast, shared.pauseRequest);
+    if (requestSharedPause(!resume) && resume) onResume();
   });
+  setMainDevice.addEventListener("click", () => signal.send({type: "set_main_device"}));
 
   seekPosition.addEventListener("pointerdown", event => {
     if (!seekPosition.disabled) seekPointer = event.pointerId;

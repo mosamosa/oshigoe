@@ -18,6 +18,14 @@ const labels = {
   sharedPosition: ["Shared playback position", "全員の再生位置"],
   pauseSharedPlayback: ["Pause for everyone", "全員の再生を一時停止"],
   resumeSharedPlayback: ["Resume for everyone", "全員の再生を再開"],
+  mainDevice: ["Main device", "メイン端末"],
+  setMainDevice: ["Set as main device", "メイン端末にする"],
+  mainDeviceHint: ["When the main device pauses automatically, playback pauses for everyone.",
+    "メイン端末の再生が自動で一時停止すると、全員の再生が一時停止します。"],
+  fullscreen: ["Full screen", "全画面表示"],
+  exitFullscreen: ["Exit full screen", "全画面表示を終了"],
+  pictureInPicture: ["Picture-in-picture", "ピクチャーインピクチャー"],
+  exitPictureInPicture: ["Exit picture-in-picture", "ピクチャーインピクチャーを終了"],
   volume: ["Volume", "音量"],
   voice: ["Voice", "声"],
   background: ["Background", "背景音"],
@@ -119,6 +127,8 @@ const labels = {
   serverConnecting: ["Connecting to the server…", "サーバーに接続しています…"],
   rtcUnsupported: ["This browser does not support WebRTC.", "このブラウザーは WebRTC に対応していません。"],
   rtcLost: ["The WebRTC connection was lost.", "WebRTC の接続が切断されました。"],
+  pictureInPictureStuck: ["Picture-in-picture can't start. Reload the page.",
+    "ピクチャーインピクチャーを開始できません。ページを再読み込みしてください。"],
   rtcStartFailed: ["Could not start the WebRTC connection.", "WebRTC の接続を開始できませんでした。"],
   serverConnectFailed: [
     "Could not connect to the server. Retrying…",
@@ -224,6 +234,7 @@ export function setLanguage(locale) {
   for (const node of document.querySelectorAll("[data-i18n]")) node.textContent = t(node.dataset.i18n);
   for (const node of document.querySelectorAll("[data-i18n-label]")) node.setAttribute("aria-label", t(node.dataset.i18nLabel));
   for (const node of document.querySelectorAll("[data-i18n-placeholder]")) node.placeholder = t(node.dataset.i18nPlaceholder);
+  for (const node of document.querySelectorAll("[data-i18n-title]")) node.title = t(node.dataset.i18nTitle);
 }
 
 export function saveLanguage(locale) {

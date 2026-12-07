@@ -5,6 +5,8 @@ import { createSettingsPanel } from "/settings-panel.mjs";
 import { createTimelineControls, createVolumeControls } from "/broadcast-controls.mjs";
 import { createSignaling } from "/signaling.mjs";
 import { createPlayback } from "/playback.mjs";
+import { createPlayerOverlay } from "/player-overlay.mjs";
+import { controlsMayHide, isVideo, pauseShown, settlePauseRequest } from "/player-rules.mjs";
 
 const form = document.querySelector("form");
 const languagePicker = document.querySelector("#language");
@@ -14,15 +16,18 @@ const player = document.querySelector("video");
 const playView = document.querySelector("#play-view");
 const title = document.querySelector("#video-title");
 const status = document.querySelector("#status");
+const playerError = document.querySelector("#player-error");
 const sourceNotice = document.querySelector("#source-notice");
 const broadcastStatus = document.querySelector("#broadcast-status");
 const start = document.querySelector("#start");
 const stop = document.querySelector("#stop");
 const playerEmpty = document.querySelector("#player-empty");
+const playerControls = document.querySelector("#player-controls");
 const liveChat = document.querySelector("#live-chat");
 const streamStatus = new StreamStatus(document.querySelector("#stream-details"),
   document.querySelector("#stream-summary"), player);
 const urlKey = "oshigoe.url";
+const clientKey = "oshigoe.client";
 const phaseLabels = {
   preparing: "starting",
   playing: "streaming",
@@ -34,13 +39,33 @@ const phaseLabels = {
   stopping: "stopping"
 };
 
-const shared = {broadcast: null, outcome: null};
+// pauseRequest holds this device's latest pause or resume request until the server reports it.
+const shared = {broadcast: null, outcome: null, mainDevice: false, pauseRequest: null};
 let broadcastMessage = "connecting";
 let serverMessage = "serverConnecting";
 let sourceMessage = "";
 let dismissedOutcomeId = null;
+let pictureInPictureStuck = false;
+
+// Identifies this tab across reconnections and reloads, so it keeps its place as the main device.
+function clientId() {
+  try {
+    const saved = sessionStorage.getItem(clientKey);
+    if (saved) return saved;
+  } catch {
+    // Without session storage, each page load is a new client.
+  }
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+  try {
+    sessionStorage.setItem(clientKey, id);
+  } catch {
+    // The identity lasts until the page reloads.
+  }
+  return id;
+}
 
 const signal = createSignaling({
+  clientId: clientId(),
   onState: showSharedState,
   onMessage(response) {
     if (response.type === "seek_rejected") timeline.reject(response.request_id);
@@ -63,7 +88,7 @@ const signal = createSignaling({
   }
 });
 const playback = createPlayback({
-  player, playView, streamStatus, shared, signal,
+  player, playView, streamStatus, shared, signal, requestSharedPause,
   renderControls,
   renderNotice: renderPlaybackNotice,
   showTitle(value) { title.textContent = value; },
@@ -82,7 +107,30 @@ const settings = createSettingsPanel(() => {
   renderSourceNotice();
 });
 const volume = createVolumeControls(signal);
-const timeline = createTimelineControls(signal, shared);
+const timeline = createTimelineControls(signal, shared, {requestSharedPause, onResume: playback.resumeLocalPlayer});
+const overlay = createPlayerOverlay({
+  container: document.querySelector(".player"), controls: playerControls, player,
+  pictureInPictureButton: document.querySelector("#picture-in-picture"),
+  fullscreenButton: document.querySelector("#fullscreen"),
+  mayHide: () => controlsMayHide({phase: shared.broadcast?.phase,
+    paused: pauseShown(shared.broadcast, shared.pauseRequest), attached: Boolean(player.srcObject),
+    playerPaused: player.paused}),
+  onPictureInPictureStuck(stuck) {
+    pictureInPictureStuck = stuck;
+    renderPlaybackNotice();
+  }
+});
+
+// Pauses or resumes a video for everyone. The server applies the latest request once a running
+// pause, resume or seek finishes, so repeated presses settle on the last one.
+function requestSharedPause(paused) {
+  const {broadcast} = shared;
+  if (!isVideo(broadcast) ||
+      !signal.send({type: paused ? "pause_playback" : "resume_playback", broadcast_id: broadcast.id})) return false;
+  shared.pauseRequest = {paused, broadcastId: broadcast.id};
+  renderControls();
+  return true;
+}
 
 function showBroadcastStatus(message, state) {
   broadcastMessage = message;
@@ -111,12 +159,14 @@ function renderSourceNotice() {
   }
 }
 
+// Player errors appear right below the player, and other playback messages in the status line.
 function renderPlaybackNotice() {
   const phase = shared.broadcast?.phase;
   const {message: playbackMessage, error: playbackError} = playback;
   const sharedPause = phase === "pausing" || phase === "paused" || phase === "resuming";
   const locallyPlaying = playbackMessage === "playing" || playbackMessage === "buffering";
-  renderNotice(status, sharedPause && locallyPlaying ? phaseLabels[phase] : playbackMessage, playbackError);
+  renderNotice(playerError, playbackError ? playbackMessage : pictureInPictureStuck ? "pictureInPictureStuck" : "", true);
+  renderNotice(status, playbackError ? "" : sharedPause && locallyPlaying ? phaseLabels[phase] : playbackMessage);
 }
 
 function renderAudioMode() {
@@ -139,6 +189,7 @@ function renderLanguage(locale) {
   renderPlaybackNotice();
   settings.renderLanguage();
   timeline.render();
+  overlay.renderLanguage();
   volume.renderLanguage();
   streamStatus.updateLanguage();
   renderAudioMode();
@@ -153,19 +204,23 @@ function renderControls() {
   start.disabled = !signal.isReady() || start.hidden;
   stop.hidden = !broadcast;
   playerEmpty.hidden = Boolean(broadcast || playback.hasSession);
+  playerControls.hidden = !playerEmpty.hidden;
   stop.disabled = !signal.isReady() || stopping;
-  playback.render(stopping);
+  playback.render();
   volume.setEnabled(signal.isReady());
   timeline.render();
+  overlay.render();
 }
 
 function showSharedState(state, wasReady) {
   const {broadcast} = state;
   timeline.beforeStateChange(broadcast, wasReady);
+  shared.pauseRequest = settlePauseRequest(shared.pauseRequest, broadcast, wasReady);
   if (shared.broadcast?.id !== broadcast?.id && broadcast) sourceMessage = "";
   serverMessage = "";
   shared.broadcast = broadcast;
   shared.outcome = state.outcome;
+  shared.mainDevice = state.main_device === true;
   renderPlaybackNotice();
   renderAudioMode();
   renderLiveChat();
